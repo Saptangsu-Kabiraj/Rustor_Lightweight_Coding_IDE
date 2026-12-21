@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Rustor</title>
+    <link rel="stylesheet" href="styles.css" />
+    <script type="module" src="main.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="left-bar">
+        <div class="brand">⚡ RUSTOR</div>
+        <nav class="menubar">
+          <div class="menu">
+            <button class="menu-btn">File</button>
+            <div class="dropdown">
+              <button id="menu-new-file">New File... <span>Ctrl+N</span></button>
+              <button id="menu-new-folder">New Folder...</button>
+              <button id="menu-open-folder">Open Folder... <span>Ctrl+Shift+O</span></button>
+              <button id="menu-open-file">Open File... <span>Ctrl+O</span></button>
+              <button id="menu-save">Save <span>Ctrl+S</span></button>
+              <button id="menu-close-tab">Close Tab <span>Ctrl+W</span></button>
+            </div>
+          </div>
+          <div class="menu">
+            <button class="menu-btn">View</button>
+            <div class="dropdown">
+              <button id="menu-cmd-palette">Command Palette... <span>Ctrl+Shift+P</span></button>
+              <button id="menu-welcome">Welcome Screen</button>
+              <button id="menu-tour">Interactive Tour</button>
+              <button id="menu-inline-ai">Inline AI Edit <span>Ctrl+K</span></button>
+              <button id="menu-new-thread">New AI Thread <span>Ctrl+Shift+N</span></button>
+              <button id="menu-toggle-terminal">Toggle Terminal <span>Ctrl+~</span></button>
+              <button id="menu-toggle-ai">Toggle AI Panel <span>Ctrl+L</span></button>
+              <button id="menu-open-extensions">Extensions <span>Ctrl+Shift+X</span></button>
+              <button id="menu-reset-layout">Reset Panel Sizes</button>
+              <button id="menu-up-dir">Parent Folder</button>
+            </div>
+          </div>
+          <div class="menu">
+            <button class="menu-btn">Settings</button>
+            <div class="dropdown">
+              <button id="cfg-settings">settings.json</button>
+              <button id="cfg-keybindings">keybindings.json</button>
+              <button id="cfg-theme">theme.json</button>
+            </div>
+          </div>
+        </nav>
+      </div>
+
+      <div id="lang-greeting" class="lang-greeting hidden"></div>
+
+      <div class="actions">
+        <span id="status">Ready</span>
+        <button id="zen-btn" class="ext-action-btn hidden" title="Toggle Zen Focus Mode">🧘 Zen</button>
+        <button id="preview-btn" class="ext-action-btn hidden" title="Open HTML in Browser">🌐 Preview</button>
+        <button id="format-btn" class="ext-action-btn hidden" title="Format Code (Shift+Alt+F)">✨ Format</button>
+        <button id="stop-btn" class="stop-btn hidden" title="Kill Running Process">■ Stop</button>
+        <button id="run-btn" class="run-btn">▶ Run (F5)</button>
+        <button id="save-btn">Save</button>
+        <button id="account-btn" class="account-btn">Sign In</button>
+      </div>
+    </header>
+
+    <main id="workspace" class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-tabs">
+          <button id="tab-explorer" class="side-tab active">📁 Explorer</button>
+          <button id="tab-extensions" class="side-tab">🧩 Extensions</button>
+        </div>
+
+        <!-- Explorer View -->
+        <div id="explorer-view" class="side-view">
+          <div class="pane-title explorer-header">
+            <span>FILES</span>
+            <div class="explorer-actions">
+              <button id="btn-new-file" class="exp-btn" title="New File (Ctrl+N)">+📄</button>
+              <button id="btn-new-folder" class="exp-btn" title="New Folder">+📁</button>
+              <button id="btn-refresh-dir" class="exp-btn" title="Refresh Explorer">↻</button>
+            </div>
+          </div>
+          <div id="file-list" class="file-list">
+            <div class="empty-hint">Use File → Open Folder to start</div>
+          </div>
+        </div>
+
+        <!-- Extensions Marketplace View -->
+        <div id="extensions-view" class="side-view hidden">
+          <div class="ext-search-wrap">
+            <input id="ext-search" type="text" class="drawer-input" placeholder="Search 300+ extensions..." />
+            <div id="ext-filters" class="ext-filters">
+              <button class="ext-filter active" data-cat="All">All</button>
+              <button class="ext-filter" data-cat="Installed">Installed</button>
+              <button class="ext-filter" data-cat="Language">Lang</button>
+              <button class="ext-filter" data-cat="Framework">Pack</button>
+              <button class="ext-filter" data-cat="Tool">Tool</button>
+              <button class="ext-filter" data-cat="Theme">Theme</button>
+            </div>
+          </div>
+          <div id="ext-list" class="ext-list"></div>
+        </div>
+
+        <!-- Bottom-Left Circular Profile Avatar (Above Rustor Branding) -->
+        <div class="sidebar-footer">
+          <button id="sb-avatar-btn" class="sb-avatar-btn" title="Sign in to Rustor">
+            <img id="sb-avatar-img" class="sb-avatar-img hidden" src="" alt="Profile" />
+            <span id="sb-avatar-fallback" class="sb-avatar-fallback">👤</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Explorer Resize Handle -->
+      <div id="resizer-sidebar" class="resizer-v" title="Drag to resize Explorer (double-click to reset)"></div>
+
+      <section id="editor-pane" class="editor-pane">
+        <div id="tab-bar" class="tab-bar"></div>
+        <div class="breadcrumb-row">
+          <div id="active-file" class="breadcrumb">No file open</div>
+          <div class="breadcrumb-right">
+            <div id="todo-stats" class="todo-stats hidden"></div>
+            <div id="code-stats" class="code-stats hidden"></div>
+          </div>
+        </div>
+        <div class="editor-wrap">
+          <div id="line-numbers" class="line-numbers">1</div>
+          <div class="code-area">
+            <pre id="highlight" class="highlight-layer" aria-hidden="true"></pre>
+            <textarea id="editor" spellcheck="false" placeholder="Open a file from File menu or Explorer..."></textarea>
+
+            <!-- Find & Replace Widget (Ctrl+F / Ctrl+H) -->
+            <div id="find-bar" class="find-bar hidden">
+              <div class="find-row">
+                <input id="find-input" type="text" placeholder="Find..." />
+                <span id="find-count" class="find-count">0/0</span>
+                <button id="find-case" class="find-btn" title="Match Case">Aa</button>
+                <button id="find-prev" class="find-btn" title="Previous (Shift+Enter)">↑</button>
+                <button id="find-next" class="find-btn" title="Next (Enter)">↓</button>
+                <button id="find-toggle-rep" class="find-btn" title="Toggle Replace (Ctrl+H)">⇄</button>
+                <button id="find-close" class="find-btn" title="Close (Esc)">×</button>
+              </div>
+              <div id="replace-row" class="find-row hidden">
+                <input id="replace-input" type="text" placeholder="Replace with..." />
+                <button id="replace-one" class="find-act-btn">Replace</button>
+                <button id="replace-all" class="find-act-btn">All</button>
+              </div>
+            </div>
+
+            <!-- Inline AI Edit Widget (Ctrl+K) with Green/Red Diff -->
+            <div id="inline-ai-bar" class="inline-ai-bar hidden">
+              <div class="inline-ai-header">
+                <span class="inline-ai-title">✨ Inline AI Edit <span id="inline-ai-scope" class="inline-ai-scope"></span></span>
+                <button id="inline-ai-close" class="find-btn" title="Close (Esc)">×</button>
+              </div>
+              <div class="inline-ai-row">
+                <input id="inline-ai-input" type="text" placeholder="Describe edit (e.g. optimize loop, add error handling)..." />
+                <button id="inline-ai-go" class="find-act-btn">Generate</button>
+              </div>
+              <div id="inline-ai-msg" class="inline-ai-msg hidden"></div>
+              <div id="inline-ai-diff" class="inline-ai-diff hidden"></div>
+              <div id="inline-ai-actions" class="inline-ai-actions hidden">
+                <button id="inline-ai-accept" class="btn-allow">✓ Accept Diff (Enter)</button>
+                <button id="inline-ai-reject" class="btn-deny">✕ Reject (Esc)</button>
+              </div>
+            </div>
+
+            <!-- Inline Autocomplete Floating Bar -->
+            <div id="ac-bar" class="ac-bar hidden">
+              <span id="ac-label" class="ac-label">⚡ AI Suggestion</span>
+              <button id="ac-allow" class="btn-allow">✓ Allow (Tab)</button>
+              <button id="ac-deny" class="btn-deny">✕ Deny (Esc)</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="terminal-panel" class="terminal-panel hidden">
+          <!-- Terminal Resize Handle -->
+          <div id="resizer-terminal" class="resizer-h" title="Drag to resize Terminal (double-click to reset)"></div>
+          <div class="terminal-header">
+            <span>TERMINAL / OUTPUT</span>
+            <div class="terminal-actions">
+              <button id="term-stop" class="term-btn term-stop hidden" title="Stop Running Process">■ Stop</button>
+              <button id="term-clear" class="term-btn">Clear</button>
+              <button id="term-close" class="term-btn">×</button>
+            </div>
+          </div>
+          <pre id="terminal-output" class="terminal-output"></pre>
+          <div class="terminal-input-row">
+            <span class="term-prompt">&gt;</span>
+            <input id="terminal-input" type="text" placeholder="Run a command (e.g. python --version, dir) and press Enter..." />
+          </div>
+        </div>
+      </section>
+
+      <!-- AI Sidebar Resize Handle -->
+      <div id="resizer-ai" class="resizer-v" title="Drag to resize Rustor AI (double-click to reset)"></div>
+
+      <aside id="ai-pane" class="ai-pane">
+        <div class="pane-title ai-header">
+          <span>RUSTOR AI</span>
+          <div class="ai-header-right">
+            <span class="plan-badge pro">FREE EARLY ACCESS</span>
+            <button id="ai-settings-btn" class="term-btn" title="API Key & Setup Guide">⚙</button>
+          </div>
+        </div>
+
+        <div class="model-bar">
+          <select id="model-select" class="model-select"></select>
+        </div>
+
+        <!-- Thread Switcher & New Thread Bar -->
+        <div class="thread-bar">
+          <select id="thread-select" class="thread-select" title="Switch AI Chat Thread"></select>
+          <button id="new-thread-btn" class="thread-btn primary" title="Start a New Clean Thread (Ctrl+Shift+N)">+ New</button>
+          <button id="delete-thread-btn" class="thread-btn danger" title="Delete Current Thread">🗑</button>
+        </div>
+
+        <div id="ai-settings-drawer" class="ai-drawer hidden">
+          <div class="guide-header">
+            <span id="guide-title" class="guide-title">API Key Setup</span>
+            <span id="guide-status" class="guide-status">Missing Key</span>
+          </div>
+          <ol id="guide-steps" class="guide-steps"></ol>
+          <button id="guide-link-btn" class="guide-link-btn">Get API Key ↗</button>
+          <input id="provider-key-input" type="password" class="drawer-input" placeholder="Paste your API key here..." />
+          <div class="drawer-actions">
+            <button id="save-ai-keys" class="drawer-save">Save Key</button>
+            <button id="close-ai-drawer" class="drawer-plan">Close</button>
+          </div>
+        </div>
+
+        <div id="chat-log" class="chat-log"></div>
+
+        <div class="chat-input-wrap">
+          <label class="ctx-toggle">
+            <input id="include-file" type="checkbox" checked />
+            <span>Include active file as context</span>
+          </label>
+          <label class="ctx-toggle">
+            <input id="ac-toggle" type="checkbox" checked />
+            <span>Inline AI Autocomplete (Tab)</span>
+          </label>
+          <textarea id="chat-input" rows="3" placeholder="Ask Rustor AI... (Enter to send)"></textarea>
+          <button id="send-btn">Send</button>
+        </div>
+      </aside>
+    </main>
+
+    <!-- VS Code-Style Bottom Status Bar -->
+    <footer class="statusbar">
+      <div class="sb-group">
+        <button id="sb-cmd" class="sb-item sb-brand" title="Open Command Palette (Ctrl+Shift+P)">⚡ Rustor</button>
+        <button id="sb-errors" class="sb-item" title="Click to inspect syntax errors">✓ 0 Errors</button>
+        <button id="sb-running" class="sb-item sb-running hidden" title="Click to stop process">● Running — Stop</button>
+        <button id="sb-ext-count" class="sb-item" title="Open Extensions Marketplace">🧩 0 Ext</button>
+      </div>
+      <div class="sb-group">
+        <span id="sb-cursor" class="sb-item">Ln 1, Col 1</span>
+        <button id="sb-indent" class="sb-item" title="Click to toggle 2 / 4 spaces">Spaces: 4</button>
+        <span id="sb-encoding" class="sb-item">UTF-8</span>
+        <span id="sb-lang" class="sb-item">Plain Text</span>
+      </div>
+    </footer>
+
+    <!-- Command Palette Modal (Ctrl+Shift+P) -->
+    <div id="cmd-modal" class="modal cmd-modal hidden">
+      <div class="cmd-card">
+        <div class="cmd-input-wrap">
+          <span class="cmd-prefix">&gt;</span>
+          <input id="cmd-input" type="text" placeholder="Type a command, tab, or theme..." />
+        </div>
+        <div id="cmd-list" class="cmd-list"></div>
+      </div>
+    </div>
+
+    <!-- Custom Rustor Confirm Modal -->
+    <div id="confirm-modal" class="modal hidden">
+      <div class="modal-card confirm-card">
+        <div class="modal-header">
+          <span id="confirm-modal-title">⚡ Rustor Says..</span>
+          <button id="confirm-close-btn" class="tab-close">×</button>
+        </div>
+        <div class="modal-body">
+          <p id="confirm-modal-msg" class="confirm-msg"></p>
+          <div class="drawer-actions">
+            <button id="confirm-ok-btn" class="confirm-danger-btn">Delete</button>
+            <button id="confirm-cancel-btn" class="drawer-plan">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- File / Folder Create & Rename Modal -->
+    <div id="fs-modal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <span id="fs-modal-title">New File</span>
+          <button id="fs-close-btn" class="tab-close">×</button>
+        </div>
+        <div class="modal-body">
+          <div id="fs-modal-path" class="fs-path-hint"></div>
+          <input id="fs-name-input" type="text" class="drawer-input" placeholder="e.g. main.py or utils/helper.py" />
+          <div id="fs-modal-err" class="auth-msg"></div>
+          <div class="drawer-actions">
+            <button id="fs-confirm-btn" class="drawer-save">Create</button>
+            <button id="fs-cancel-btn" class="drawer-plan">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Auth Modal -->
+    <div id="auth-modal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <span id="modal-title">Sign in to Rustor</span>
+          <button id="close-modal" class="tab-close">×</button>
+        </div>
+
+        <div id="auth-logged-out" class="modal-body">
+          <p class="modal-sub">Sync your profile with GitHub or Google.</p>
+          <button id="btn-github" class="oauth-btn github">Continue with GitHub</button>
+          <button id="btn-google" class="oauth-btn google">Continue with Google</button>
+          <div id="auth-msg" class="auth-msg"></div>
+          <button id="btn-demo" class="demo-btn">Test Local Profile (No Keys Needed)</button>
+        </div>
+
+        <div id="auth-logged-in" class="modal-body hidden">
+          <div class="profile-row">
+            <img id="profile-avatar" class="avatar" src="" alt="" />
+            <div>
+              <div id="profile-name" class="profile-name"></div>
+              <div id="profile-email" class="profile-email"></div>
+              <div id="profile-provider" class="profile-provider"></div>
+            </div>
+          </div>
+          <button id="btn-signout" class="signout-btn">Sign Out</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- First-Launch Welcome Screen -->
+    <div id="welcome-screen" class="welcome-screen hidden">
+      <div class="welcome-container">
+        <div class="welcome-hero">
+          <div id="welcome-logo-slot"></div>
+          <div>
+            <h1>Welcome to RUSTOR</h1>
+            <p class="welcome-tagline">Your ideas deserve to become code. Let's build something.</p>
+            <p class="welcome-sub">Coding doesn't have to be complicated—pick a starting point below, or let Rustor AI guide you.</p>
+          </div>
+        </div>
+
+        <div id="welcome-setup-banner" class="welcome-banner hidden">
+          <span>Want AI code generation &amp; autocomplete? Connect your own free API key (Groq, Gemini, OpenAI, Claude).</span>
+          <button id="btn-open-setup-wiz" class="drawer-save">Configure AI (Optional)</button>
+        </div>
+
+        <div class="welcome-cards">
+          <button id="card-new-project" class="w-card">
+            <span class="w-card-icon">📁</span>
+            <strong>Create New Project</strong>
+            <span>Start fresh with a beginner template.</span>
+          </button>
+          <button id="card-open-project" class="w-card">
+            <span class="w-card-icon">📂</span>
+            <strong>Open Existing Project</strong>
+            <span>Browse and open a local folder.</span>
+          </button>
+          <button id="card-open-file" class="w-card">
+            <span class="w-card-icon">📄</span>
+            <strong>Open a File</strong>
+            <span>Edit any single source file.</span>
+          </button>
+          <button id="card-start-ai" class="w-card accent">
+            <span class="w-card-icon">✨</span>
+            <strong>Start with AI</strong>
+            <span>Describe an idea and preview generated files.</span>
+          </button>
+        </div>
+
+        <div class="welcome-two-col">
+          <div class="welcome-section">
+            <h3>Quick Start Templates</h3>
+            <div id="welcome-quickstart-grid" class="qs-grid"></div>
+          </div>
+
+          <div class="welcome-section">
+            <h3>Recent Projects</h3>
+            <div id="welcome-recent-list" class="recent-list"></div>
+          </div>
+        </div>
+
+        <div class="welcome-ai-intro">
+          <div>
+            <h3>Not sure where to start? Just describe your idea.</h3>
+            <p>Click an example prompt to open Rustor AI right away:</p>
+          </div>
+          <div id="welcome-ai-prompts" class="ai-prompt-list"></div>
+        </div>
+
+        <div class="welcome-footer">
+          <button id="welcome-tour-btn" class="drawer-plan">🧭 Take 30s Guided Tour</button>
+          <button id="welcome-skip-btn" class="drawer-plan">Skip to Editor →</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Create New Project Modal -->
+    <div id="new-proj-modal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <span>Create New Project</span>
+          <button id="np-close" class="tab-close">×</button>
+        </div>
+        <div class="modal-body">
+          <input id="np-name" type="text" class="drawer-input" placeholder="Project name (e.g. my-app)" />
+          <div class="drawer-actions">
+            <input id="np-location" type="text" class="drawer-input" placeholder="Select parent folder..." readonly />
+            <button id="np-browse" class="drawer-plan">Browse</button>
+          </div>
+          <select id="np-lang" class="model-select">
+            <option value="Python">Python (Hello World)</option>
+            <option value="JavaScript">JavaScript (Interactive Webpage)</option>
+            <option value="HTML/CSS">HTML/CSS (Personal Webpage)</option>
+            <option value="C++">C++ (First C++ Program)</option>
+            <option value="Rust">Rust (First Rust Application)</option>
+          </select>
+          <div id="np-err" class="auth-msg"></div>
+          <div class="drawer-actions">
+            <button id="np-create" class="drawer-save">Create Project</button>
+            <button id="np-cancel" class="drawer-plan">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Start with AI Modal -->
+    <div id="ai-proj-modal" class="modal hidden">
+      <div class="modal-card" style="width: min(540px, 92vw);">
+        <div class="modal-header">
+          <span>✨ Start a Project with Rustor AI</span>
+          <button id="ai-proj-close" class="tab-close">×</button>
+        </div>
+        <div class="modal-body">
+          <textarea id="ai-proj-prompt" rows="3" class="drawer-input" placeholder="Describe what you want to build (e.g. a Python number guessing game)..."></textarea>
+          <div class="drawer-actions">
+            <select id="ai-proj-lang" class="model-select">
+              <option value="Python">Python</option>
+              <option value="JavaScript">JavaScript</option>
+              <option value="HTML/CSS">HTML / CSS</option>
+              <option value="C++">C++</option>
+              <option value="Rust">Rust</option>
+            </select>
+            <select id="ai-proj-model" class="model-select"></select>
+          </div>
+          <div class="drawer-actions">
+            <input id="ai-proj-location" type="text" class="drawer-input" placeholder="Parent folder (optional until create)..." readonly />
+            <button id="ai-proj-browse" class="drawer-plan">Browse</button>
+          </div>
+          <div id="ai-proj-status" class="auth-msg"></div>
+          <div id="ai-proj-preview" class="ai-preview-list hidden"></div>
+          <div class="drawer-actions">
+            <button id="ai-proj-generate" class="drawer-save">Generate Preview</button>
+            <button id="ai-proj-create" class="btn-allow hidden">Create Files</button>
+            <button id="ai-proj-cancel" class="drawer-plan">Cancel</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Optional First-Time AI Setup Wizard -->
+    <div id="setup-wiz-modal" class="modal hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <span>Optional AI Setup</span>
+          <button id="wiz-close" class="tab-close">×</button>
+        </div>
+        <div class="modal-body">
+          <p class="modal-sub">Bring your own API key. You can skip this and use Rustor offline anytime.</p>
+          <select id="wiz-provider" class="model-select">
+            <option value="groq">Groq (Fastest / Free Tier)</option>
+            <option value="gemini">Google Gemini (Free Tier)</option>
+            <option value="openai">OpenAI (ChatGPT)</option>
+            <option value="anthropic">Anthropic (Claude)</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="openrouter">OpenRouter</option>
+          </select>
+          <select id="wiz-model" class="model-select"></select>
+          <input id="wiz-key" type="password" class="drawer-input" placeholder="Paste your API key..." />
+          <div id="wiz-status" class="auth-msg"></div>
+          <div class="drawer-actions">
+            <button id="wiz-save" class="drawer-save">Validate &amp; Save</button>
+            <button id="wiz-skip" class="drawer-plan">Skip</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Interactive Guided Tour Popover -->
+    <div id="tour-overlay" class="tour-card hidden">
+      <div class="tour-header">
+        <strong id="tour-title">Tour</strong>
+        <button id="tour-skip" class="tab-close" title="Skip Tour">Skip ×</button>
+      </div>
+      <p id="tour-body" class="tour-body"></p>
+      <div class="drawer-actions">
+        <button id="tour-back" class="drawer-plan">← Back</button>
+        <button id="tour-next" class="drawer-save">Next →</button>
+      </div>
+    </div>
+
+    <!-- VS Code / Cursor-Style Custom Right-Click Context Menu -->
+    <div id="ctx-menu" class="ctx-menu hidden" role="menu"></div>
+  </body>
+</html>
