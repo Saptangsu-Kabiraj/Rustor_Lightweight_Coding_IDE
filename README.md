@@ -18,7 +18,7 @@ Most modern editors bundle an entire Chromium browser and eat gigabytes of RAM j
 
 ## Features
 
-- **Ultra-Lightweight Footprint:** ~4 MB installer and low RAM usage—runs smoothly even on 8 GB RAM machines.
+- **Ultra-Lightweight Footprint:** ~4 MB installer and low RAM usage—runs smoothly even on 4 GB RAM machines.
 - **35-Language Code Runner:** Run code across 35+ languages directly inside the editor (Python, Rust, C/C++, Java, JavaScript, TypeScript, Go, Zig, Swift, Dart, Ruby, Lua, and more).
 - **Built-in AI Support:** Integrated AI assistance right inside your workflow without heavy third-party plugins.
 - **Native OS Integration:** Full **"Open With Rustor"** file associations for 45+ source code and config file types.
