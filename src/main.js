@@ -1103,8 +1103,13 @@ function escapeHtml(str) {
 function detectLocalErrors(code, filePath) {
   const errors = [];
   const ext = (filePath || "").split(".").pop().toLowerCase();
-  const lines = code.split("\n");
 
+  // Skip code-style quote/bracket checks for markup & plain text
+  if (["html", "htm", "xml", "md", "txt"].includes(ext)) {
+    return errors;
+  }
+
+  const lines = code.split("\n");
   const stack = [];
   const openMap = { "(": ")", "[": "]", "{": "}" };
   const closeMap = { ")": "(", "]": "[", "}": "{" };
@@ -1166,9 +1171,58 @@ function detectLocalErrors(code, filePath) {
   return errors;
 }
 
+function highlightHtml(safe) {
+  return safe.replace(
+    /(&lt;!--[\s\S]*?--&gt;)|(&lt;![a-zA-Z]+(?:\s+[\s\S]*?)?&gt;)|(&lt;\/?)([a-zA-Z][\w:-]*)([\s\S]*?)(\/?&gt;)/g,
+    (m, comment, doctype, openBracket, tagName, attrs, closeBracket) => {
+      if (comment) return `<span class="tok-com">${comment}</span>`;
+      if (doctype) return `<span class="tok-op">${doctype}</span>`;
+
+      const highlightedAttrs = (attrs || "").replace(
+        /(\s+)([a-zA-Z_:][\w:.-]*)(?:(\s*=\s*)("(?:[^"]*)"|'(?:[^']*)'|[^\s"'=<>`]+))?/g,
+        (am, space, attrName, eq, attrVal) => {
+          let out = `${space}<span class="tok-bi">${attrName}</span>`;
+          if (eq) out += `<span class="tok-op">${eq}</span>`;
+          if (attrVal) out += `<span class="tok-str">${attrVal}</span>`;
+          return out;
+        }
+      );
+
+      return (
+        `<span class="tok-op">${openBracket}</span>` +
+        `<span class="tok-kw">${tagName}</span>` +
+        highlightedAttrs +
+        `<span class="tok-op">${closeBracket}</span>`
+      );
+    }
+  );
+}
+
+function highlightCss(safe) {
+  return safe.replace(
+    /(\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(@[a-zA-Z-]+)|([a-zA-Z-]+)(?=\s*:)|(#[0-9a-fA-F]{3,8}\b|\b\d+(?:\.\d+)?(?:px|rem|em|%|vh|vw|s|ms|deg|fr)?\b)|(\.[a-zA-Z_-][\w-]*)/g,
+    (m, com, str, atRule, prop, num, cls) => {
+      if (com) return `<span class="tok-com">${com}</span>`;
+      if (str) return `<span class="tok-str">${str}</span>`;
+      if (atRule) return `<span class="tok-kw">${atRule}</span>`;
+      if (prop) return `<span class="tok-bi">${prop}</span>`;
+      if (num) return `<span class="tok-num">${num}</span>`;
+      if (cls) return `<span class="tok-fn">${cls}</span>`;
+      return m;
+    }
+  );
+}
+
 function highlightCode(code, filePath) {
   const ext = (filePath || "").split(".").pop().toLowerCase();
   const safe = escapeHtml(code);
+
+  if (ext === "html" || ext === "htm" || ext === "xml") {
+    return highlightHtml(safe);
+  }
+  if (ext === "css" || ext === "scss") {
+    return highlightCss(safe);
+  }
 
   const isPy = ext === "py";
   const regex = isPy
@@ -2913,75 +2967,12 @@ document.getElementById("btn-signout").onclick = async () => {
 
 loadSavedUser();
 
-// --- INTERACTIVE TERMINAL / OUTPUT (F5 to Run, Stop Button, Missing Runtime Detector + Language Guard) ---
+// --- INTERACTIVE TERMINAL / OUTPUT (F5 to Run, Stop Button + Language Guard) ---
 const terminalPanel = document.getElementById("terminal-panel");
 const terminalOutput = document.getElementById("terminal-output");
 const terminalInput = document.getElementById("terminal-input");
 
 let isProcessRunning = false;
-
-const RUNTIME_REQUIREMENTS = {
-  py: { name: "Python", tools: ["python", "py", "python3"], install: "winget install -e --id Python.Python.3.12" },
-  js: { name: "Node.js", tools: ["node"], install: "winget install -e --id OpenJS.NodeJS.LTS" },
-  mjs: { name: "Node.js", tools: ["node"], install: "winget install -e --id OpenJS.NodeJS.LTS" },
-  cjs: { name: "Node.js", tools: ["node"], install: "winget install -e --id OpenJS.NodeJS.LTS" },
-  ts: { name: "Node.js / TypeScript (npx)", tools: ["npx", "node"], install: "winget install -e --id OpenJS.NodeJS.LTS" },
-  tsx: { name: "Node.js / TypeScript (npx)", tools: ["npx", "node"], install: "winget install -e --id OpenJS.NodeJS.LTS" },
-  php: { name: "PHP", tools: ["php"], install: "winget install -e --id PHP.PHP.8.3" },
-  rb: { name: "Ruby", tools: ["ruby"], install: "winget install -e --id RubyInstallerTeam.Ruby.3.3" },
-  dart: { name: "Dart SDK", tools: ["dart"], install: "winget install -e --id Google.DartSDK" },
-  cpp: { name: "C++ Compiler (g++)", tools: ["g++"], install: "winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT" },
-  cc: { name: "C++ Compiler (g++)", tools: ["g++"], install: "winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT" },
-  cxx: { name: "C++ Compiler (g++)", tools: ["g++"], install: "winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT" },
-  c: { name: "C Compiler (gcc)", tools: ["gcc"], install: "winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT" },
-  rs: { name: "Rust Compiler (rustc)", tools: ["rustc"], install: "winget install -e --id Rustlang.Rustup" },
-  go: { name: "Go", tools: ["go"], install: "winget install -e --id GoLang.Go" },
-  zig: { name: "Zig", tools: ["zig"], install: "winget install -e --id zig.zig" },
-  nim: { name: "Nim", tools: ["nim"], install: "winget install -e --id Nim.Nim" },
-  v: { name: "V", tools: ["v"], install: "Download from https://vlang.io" },
-  d: { name: "D Compiler (rdmd)", tools: ["rdmd"], install: "winget install -e --id DLang.DMD" },
-  cr: { name: "Crystal", tools: ["crystal"], install: "Download from https://crystal-lang.org" },
-  f90: { name: "Fortran (gfortran)", tools: ["gfortran"], install: "winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT" },
-  f95: { name: "Fortran (gfortran)", tools: ["gfortran"], install: "winget install -e --id BrechtSanders.WinLibs.POSIX.UCRT" },
-  java: { name: "Java JDK (java)", tools: ["java"], install: "winget install -e --id Microsoft.OpenJDK.21" },
-  kt: { name: "Kotlin Compiler (kotlinc)", tools: ["kotlinc"], install: "winget install -e --id JetBrains.Kotlin.Compiler" },
-  scala: { name: "Scala", tools: ["scala"], install: "winget install -e --id Scala.Scala" },
-  groovy: { name: "Apache Groovy", tools: ["groovy"], install: "Download from https://groovy-lang.org" },
-  clj: { name: "Clojure", tools: ["clojure"], install: "Download from https://clojure.org" },
-  cs: { name: ".NET SDK (dotnet)", tools: ["dotnet"], install: "winget install -e --id Microsoft.DotNet.SDK.8" },
-  fsx: { name: ".NET SDK (dotnet)", tools: ["dotnet"], install: "winget install -e --id Microsoft.DotNet.SDK.8" },
-  swift: { name: "Swift", tools: ["swift"], install: "winget install -e --id Swift.Toolchain" },
-  lua: { name: "Lua", tools: ["lua"], install: "winget install -e --id DEVCOM.Lua" },
-  pl: { name: "Perl", tools: ["perl"], install: "winget install -e --id StrawberryPerl.StrawberryPerl" },
-  r: { name: "R (Rscript)", tools: ["Rscript"], install: "winget install -e --id RProject.R" },
-  jl: { name: "Julia", tools: ["julia"], install: "winget install -e --id Julialang.Julia" },
-  ex: { name: "Elixir", tools: ["elixir"], install: "winget install -e --id ElixirLang.Elixir" },
-  exs: { name: "Elixir", tools: ["elixir"], install: "winget install -e --id ElixirLang.Elixir" },
-  hs: { name: "Haskell (GHC)", tools: ["runghc"], install: "winget install -e --id Haskell.GHCup" },
-  ml: { name: "OCaml", tools: ["ocaml"], install: "Download from https://ocaml.org" },
-  rkt: { name: "Racket", tools: ["racket"], install: "winget install -e --id Racket.Racket" },
-  sh: { name: "Bash Shell (Git Bash / WSL)", tools: ["bash"], install: "winget install -e --id Git.Git" },
-};
-
-async function checkRuntimeForFile(filePath) {
-  const ext = (filePath || "").split(".").pop().toLowerCase();
-  const req = RUNTIME_REQUIREMENTS[ext];
-  if (!req) return { ok: true };
-
-  const isWindows = /Win/i.test(navigator.platform || navigator.userAgent);
-
-  for (const tool of req.tools) {
-    try {
-      const checkCmd = isWindows ? `where ${tool}` : `command -v ${tool}`;
-      const res = await invoke("run_command", { cmd: checkCmd, cwd: currentDir || "" });
-      if (res?.stdout && res.stdout.trim().length > 0) {
-        return { ok: true };
-      }
-    } catch {}
-  }
-
-  return { ok: false, req };
-}
 
 terminalOutput.addEventListener("contextmenu", (e) => {
   e.preventDefault();
@@ -3117,6 +3108,8 @@ async function runActiveFile() {
   const isCompatible =
     !detected ||
     !expectedLang ||
+    expectedLang === "HTML" ||
+    expectedLang === "CSS" ||
     detected.lang === expectedLang ||
     (expectedLang === "C++" && detected.lang === "C") ||
     (["TypeScript", "React JSX", "TypeScript JSX"].includes(expectedLang) && detected.lang === "JavaScript");
@@ -3132,23 +3125,6 @@ async function runActiveFile() {
     return;
   }
 
-  // Check if the required compiler/runtime is installed on this system
-  const runtimeCheck = await checkRuntimeForFile(activeTabPath);
-  if (!runtimeCheck.ok) {
-    const { name, tools, install } = runtimeCheck.req;
-    const isWindows = /Win/i.test(navigator.platform || navigator.userAgent);
-    openTerminal();
-    appendTerm(`⚠ [Missing Runtime] ${name} (${tools[0]}) is not installed on your system.`);
-    if (isWindows) {
-      appendTerm(`   Install it in Command Prompt, then restart Rustor:`);
-      appendTerm(`   ${install}\n`);
-    } else {
-      appendTerm(`   Install ${name} using your system package manager (Homebrew/apt/dnf), then restart Rustor.\n`);
-    }
-    setStatus(`⚠ ${tools[0]} not installed`);
-    return;
-  }
-
   await saveFile();
   openTerminal();
   setRunningUI(true);
@@ -3160,14 +3136,8 @@ async function runActiveFile() {
     await invoke("run_file", { path: activeTabPath });
   } catch (err) {
     setRunningUI(false);
-    const msg = String(err);
-    if (msg.toLowerCase().includes("program not found")) {
-      appendTerm(`⚠ [Missing Runtime] The supporting compiler/runtime for ${getFileName(activeTabPath)} is not installed on your system.\n`);
-      setStatus("⚠ Runtime missing");
-    } else {
-      appendTerm("[Error] " + err + "\n");
-      setStatus("Run failed");
-    }
+    appendTerm("[Error] " + err + "\n");
+    setStatus("Run failed");
   }
 }
 

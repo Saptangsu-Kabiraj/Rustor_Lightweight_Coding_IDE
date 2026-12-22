@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
@@ -15,6 +17,7 @@ use std::os::windows::process::CommandExt;
 
 static ACTIVE_STDIN: OnceLock<Mutex<Option<ChildStdin>>> = OnceLock::new();
 static ACTIVE_PID: OnceLock<Mutex<Option<u32>>> = OnceLock::new();
+static COMPILER_CACHE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
 
 fn stdin_slot() -> &'static Mutex<Option<ChildStdin>> {
     ACTIVE_STDIN.get_or_init(|| Mutex::new(None))
@@ -22,6 +25,10 @@ fn stdin_slot() -> &'static Mutex<Option<ChildStdin>> {
 
 fn pid_slot() -> &'static Mutex<Option<u32>> {
     ACTIVE_PID.get_or_init(|| Mutex::new(None))
+}
+
+fn compiler_cache() -> &'static Mutex<HashMap<String, PathBuf>> {
+    COMPILER_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn hidden_command<S: AsRef<OsStr>>(program: S) -> Command {
@@ -63,6 +70,205 @@ fn kill_pid(pid: u32) {
             .output();
     }
 }
+
+// ---------- Strong Compiler Auto-Detection ----------
+
+fn exe_name(tool: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        if tool.ends_with(".exe") || tool.ends_with(".cmd") || tool.ends_with(".bat") {
+            tool.to_string()
+        } else {
+            format!("{}.exe", tool)
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        tool.to_string()
+    }
+}
+
+fn find_custom_compiler_override(tool: &str) -> Option<PathBuf> {
+    let settings_path = config_dir().join("settings.json");
+    let content = fs::read_to_string(settings_path).ok()?;
+    let json: serde_json::Value = serde_json::from_str(&content).ok()?;
+    let custom = json.get("compilers")?.get(tool)?.as_str()?;
+    let p = PathBuf::from(custom);
+    if p.is_file() { Some(p) } else { None }
+}
+
+fn find_in_path(tool: &str) -> Option<PathBuf> {
+    let bin = exe_name(tool);
+    let path_var = env::var_os("PATH")?;
+    for dir in env::split_paths(&path_var) {
+        let candidate = dir.join(&bin);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn find_in_known_locations(tool: &str) -> Option<PathBuf> {
+    let bin = exe_name(tool);
+    let mut dirs: Vec<PathBuf> = Vec::new();
+
+    #[cfg(target_os = "windows")]
+    {
+        let user_profile = env::var("USERPROFILE").unwrap_or_default();
+        let local_app_data = env::var("LOCALAPPDATA").unwrap_or_default();
+
+        dirs.extend([
+            PathBuf::from(r"C:\msys64\ucrt64\bin"),
+            PathBuf::from(r"C:\msys64\mingw64\bin"),
+            PathBuf::from(r"C:\msys64\clang64\bin"),
+            PathBuf::from(r"C:\MinGW\bin"),
+            PathBuf::from(r"C:\mingw64\bin"),
+            PathBuf::from(r"C:\TDM-GCC-64\bin"),
+            PathBuf::from(r"C:\Program Files\LLVM\bin"),
+            PathBuf::from(r"C:\Program Files\nodejs"),
+            PathBuf::from(r"C:\Program Files\Go\bin"),
+            PathBuf::from(r"C:\ProgramData\chocolatey\bin"),
+            // Common D: drive installs
+            PathBuf::from(r"D:\msys64\ucrt64\bin"),
+            PathBuf::from(r"D:\msys64\mingw64\bin"),
+            PathBuf::from(r"D:\MinGW\bin"),
+            PathBuf::from(r"D:\mingw64\bin"),
+        ]);
+
+        if !user_profile.is_empty() {
+            dirs.push(Path::new(&user_profile).join(r".cargo\bin"));
+            dirs.push(Path::new(&user_profile).join(r"scoop\shims"));
+            dirs.push(Path::new(&user_profile).join(r"go\bin"));
+        }
+
+        if !local_app_data.is_empty() {
+            let py_root = Path::new(&local_app_data).join(r"Programs\Python");
+            if let Ok(entries) = fs::read_dir(py_root) {
+                for entry in entries.flatten() {
+                    dirs.push(entry.path());
+                    dirs.push(entry.path().join("Scripts"));
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = env::var("HOME").unwrap_or_default();
+        dirs.extend([
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+        ]);
+        if !home.is_empty() {
+            dirs.push(Path::new(&home).join(".cargo/bin"));
+            dirs.push(Path::new(&home).join(".local/bin"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let home = env::var("HOME").unwrap_or_default();
+        dirs.extend([
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/snap/bin"),
+        ]);
+        if !home.is_empty() {
+            dirs.push(Path::new(&home).join(".cargo/bin"));
+            dirs.push(Path::new(&home).join(".local/bin"));
+        }
+    }
+
+    for dir in dirs {
+        let candidate = dir.join(&bin);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+
+    None
+}
+
+fn resolve_tool(tool: &str) -> Option<PathBuf> {
+    if let Some(custom) = find_custom_compiler_override(tool) {
+        return Some(custom);
+    }
+
+    if let Ok(cache) = compiler_cache().lock() {
+        if let Some(cached) = cache.get(tool) {
+            if cached.exists() {
+                return Some(cached.clone());
+            }
+        }
+    }
+
+    let found = find_in_path(tool).or_else(|| find_in_known_locations(tool));
+    if let Some(ref path) = found {
+        if let Ok(mut cache) = compiler_cache().lock() {
+            cache.insert(tool.to_string(), path.clone());
+        }
+    }
+    found
+}
+
+fn resolve_any_tool(tools: &[&str]) -> Option<PathBuf> {
+    for tool in tools {
+        if let Some(path) = resolve_tool(tool) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn prepend_bin_to_path(cmd: &mut Command, bin_dir: &Path) {
+    let current_path = env::var_os("PATH").unwrap_or_default();
+    let mut paths = vec![bin_dir.to_path_buf()];
+    paths.extend(env::split_paths(&current_path));
+    if let Ok(new_path) = env::join_paths(paths) {
+        cmd.env("PATH", new_path);
+    }
+}
+
+fn resolved_hidden_command(
+    tools: &[&str],
+    friendly_name: &str,
+    install_hint: &str,
+) -> Result<(Command, Option<PathBuf>), String> {
+    let tool_path = resolve_any_tool(tools).ok_or_else(|| {
+        format!(
+            "{} not found on your system.\nHint: {} (or set a custom path under \"compilers\" in settings.json)",
+            friendly_name, install_hint
+        )
+    })?;
+
+    let mut cmd = hidden_command(&tool_path);
+    let bin_dir = tool_path.parent().map(|p| p.to_path_buf());
+    if let Some(ref dir) = bin_dir {
+        prepend_bin_to_path(&mut cmd, dir);
+    }
+    Ok((cmd, bin_dir))
+}
+
+fn open_file_in_browser(file_path: &Path) -> Result<(), String> {
+    let path_str = file_path.to_string_lossy().to_string();
+    #[cfg(target_os = "windows")]
+    let res = hidden_command("cmd")
+        .args(["/C", "start", "", &path_str])
+        .spawn();
+
+    #[cfg(target_os = "macos")]
+    let res = hidden_command("open").arg(&path_str).spawn();
+
+    #[cfg(target_os = "linux")]
+    let res = hidden_command("xdg-open").arg(&path_str).spawn();
+
+    res.map(|_| ())
+        .map_err(|e| format!("Failed to open browser: {}", e))
+}
+
+// ---------- Data Structs & Helpers ----------
 
 #[derive(Serialize)]
 struct FileEntry {
@@ -149,6 +355,8 @@ fn move_path(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+// ---------- Process Control Commands ----------
+
 #[tauri::command]
 fn stop_process(app: tauri::AppHandle) -> Result<bool, String> {
     if let Ok(mut guard) = stdin_slot().lock() {
@@ -199,6 +407,56 @@ async fn run_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
             .unwrap_or("")
             .to_lowercase();
 
+        // Direct Browser Preview for HTML / CSS
+        match ext.as_str() {
+            "html" | "htm" => {
+                match open_file_in_browser(p) {
+                    Ok(_) => {
+                        let _ = app.emit(
+                            "term-output",
+                            format!("[Preview] Opened {} in your default browser.\n", path),
+                        );
+                        let _ = app.emit("term-exit", 0);
+                    }
+                    Err(e) => {
+                        let _ = app.emit("term-output", format!("[Error] {}\n", e));
+                        let _ = app.emit("term-exit", -1);
+                    }
+                }
+                return;
+            }
+            "css" => {
+                let index_html = parent.join("index.html");
+                if index_html.is_file() {
+                    match open_file_in_browser(&index_html) {
+                        Ok(_) => {
+                            let _ = app.emit(
+                                "term-output",
+                                format!(
+                                    "[Preview] Opened {} in your default browser.\n",
+                                    index_html.display()
+                                ),
+                            );
+                            let _ = app.emit("term-exit", 0);
+                        }
+                        Err(e) => {
+                            let _ = app.emit("term-output", format!("[Error] {}\n", e));
+                            let _ = app.emit("term-exit", -1);
+                        }
+                    }
+                } else {
+                    let _ = app.emit(
+                        "term-output",
+                        "[Info] CSS files cannot run standalone. Create an index.html in the same folder to preview it in the browser.\n"
+                            .to_string(),
+                    );
+                    let _ = app.emit("term-exit", 0);
+                }
+                return;
+            }
+            _ => {}
+        }
+
         let temp_dir = std::env::temp_dir().join("rustor_build");
         let _ = fs::create_dir_all(&temp_dir);
         let out_exe = temp_dir.join(if cfg!(windows) {
@@ -210,34 +468,47 @@ async fn run_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
         let out_jar = temp_dir.join("rustor_out.jar");
         let out_jar_str = out_jar.to_string_lossy().to_string();
 
-        let mut cmd = match ext.as_str() {
+        let cmd_result: Result<Command, String> = match ext.as_str() {
             "py" => {
-                let py_bin = if cfg!(windows) { "python" } else { "python3" };
-                let mut c = hidden_command(py_bin);
-                c.args(["-u", &path]);
-                c
+                let py_candidates = if cfg!(windows) {
+                    &["python", "python3", "py"][..]
+                } else {
+                    &["python3", "python"][..]
+                };
+                resolved_hidden_command(
+                    py_candidates,
+                    "Python",
+                    "Install Python from python.org or via winget install Python.Python.3",
+                )
+                .map(|(mut c, _)| {
+                    c.args(["-u", &path]);
+                    c
+                })
             }
             "js" | "mjs" | "cjs" => {
-                let mut c = hidden_command("node");
-                c.arg(&path);
-                c
+                resolved_hidden_command(&["node"], "Node.js", "Install Node.js from nodejs.org")
+                    .map(|(mut c, _)| {
+                        c.arg(&path);
+                        c
+                    })
             }
-            "ts" | "tsx" => shell_command(&format!("npx ts-node \"{}\"", path)),
-            "php" => {
-                let mut c = hidden_command("php");
-                c.arg(&path);
-                c
-            }
-            "rb" => {
-                let mut c = hidden_command("ruby");
-                c.arg(&path);
-                c
-            }
-            "dart" => {
-                let mut c = hidden_command("dart");
-                c.args(["run", &path]);
-                c
-            }
+            "ts" | "tsx" => Ok(shell_command(&format!("npx ts-node \"{}\"", path))),
+            "php" => resolved_hidden_command(&["php"], "PHP", "Install PHP and add it to PATH")
+                .map(|(mut c, _)| {
+                    c.arg(&path);
+                    c
+                }),
+            "rb" => resolved_hidden_command(&["ruby"], "Ruby", "Install Ruby from ruby-lang.org")
+                .map(|(mut c, _)| {
+                    c.arg(&path);
+                    c
+                }),
+            "dart" => resolved_hidden_command(&["dart"], "Dart", "Install the Dart SDK").map(
+                |(mut c, _)| {
+                    c.args(["run", &path]);
+                    c
+                },
+            ),
             "rs" => {
                 if parent.join("Cargo.toml").exists()
                     || parent
@@ -245,94 +516,144 @@ async fn run_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
                         .map(|d| d.join("Cargo.toml").exists())
                         .unwrap_or(false)
                 {
-                    let mut c = hidden_command("cargo");
-                    c.arg("run");
-                    c
+                    resolved_hidden_command(&["cargo"], "Cargo", "Install Rust from rustup.rs").map(
+                        |(mut c, _)| {
+                            c.arg("run");
+                            c
+                        },
+                    )
                 } else {
-                    match hidden_command("rustc")
-                        .args([&path, "-o", &out_exe_str])
-                        .current_dir(&temp_dir)
-                        .output()
-                    {
-                        Ok(comp) if !comp.status.success() => {
-                            let _ = app.emit(
-                                "term-output",
-                                String::from_utf8_lossy(&comp.stderr).to_string(),
-                            );
-                            let _ = app.emit("term-exit", comp.status.code().unwrap_or(-1));
-                            return;
+                    match resolved_hidden_command(
+                        &["rustc"],
+                        "Rust compiler (rustc)",
+                        "Install Rust from rustup.rs",
+                    ) {
+                        Err(err) => Err(err),
+                        Ok((mut comp_cmd, bin_dir)) => {
+                            match comp_cmd
+                                .args([&path, "-o", &out_exe_str])
+                                .current_dir(&temp_dir)
+                                .output()
+                            {
+                                Ok(comp) if !comp.status.success() => {
+                                    let _ = app.emit(
+                                        "term-output",
+                                        String::from_utf8_lossy(&comp.stderr).to_string(),
+                                    );
+                                    let _ = app.emit("term-exit", comp.status.code().unwrap_or(-1));
+                                    return;
+                                }
+                                Err(e) => {
+                                    let _ = app.emit("term-output", format!("[Error] {}\n", e));
+                                    let _ = app.emit("term-exit", -1);
+                                    return;
+                                }
+                                _ => {
+                                    let mut run_cmd = hidden_command(&out_exe);
+                                    if let Some(dir) = bin_dir {
+                                        prepend_bin_to_path(&mut run_cmd, &dir);
+                                    }
+                                    Ok(run_cmd)
+                                }
+                            }
                         }
-                        Err(e) => {
-                            let _ = app.emit("term-output", format!("[Error] {}\n", e));
-                            let _ = app.emit("term-exit", -1);
-                            return;
-                        }
-                        _ => hidden_command(&out_exe),
                     }
                 }
             }
             "cpp" | "cc" | "cxx" | "c" | "f90" | "f95" => {
-                let compiler = match ext.as_str() {
-                    "c" => "gcc",
-                    "f90" | "f95" => "gfortran",
-                    _ => "g++",
+                let (tools, name, hint): (&[&str], &str, &str) = match ext.as_str() {
+                    "c" => (
+                        &["gcc", "clang"],
+                        "C compiler (gcc/clang)",
+                        "Install MSYS2 (winget install MSYS2.MSYS2) or MinGW-w64",
+                    ),
+                    "f90" | "f95" => (
+                        &["gfortran"],
+                        "Fortran compiler (gfortran)",
+                        "Install gfortran via MSYS2 or Homebrew",
+                    ),
+                    _ => (
+                        &["g++", "clang++"],
+                        "C++ compiler (g++/clang++)",
+                        "Install MSYS2 (winget install MSYS2.MSYS2) or MinGW-w64",
+                    ),
                 };
-                match hidden_command(compiler)
-                    .args([&path, "-o", &out_exe_str])
-                    .current_dir(&temp_dir)
-                    .output()
-                {
-                    Ok(comp) if !comp.status.success() => {
-                        let _ = app.emit(
-                            "term-output",
-                            String::from_utf8_lossy(&comp.stderr).to_string(),
-                        );
-                        let _ = app.emit("term-exit", comp.status.code().unwrap_or(-1));
-                        return;
+
+                match resolved_hidden_command(tools, name, hint) {
+                    Err(err) => Err(err),
+                    Ok((mut comp_cmd, bin_dir)) => {
+                        match comp_cmd
+                            .args([&path, "-o", &out_exe_str])
+                            .current_dir(&temp_dir)
+                            .output()
+                        {
+                            Ok(comp) if !comp.status.success() => {
+                                let _ = app.emit(
+                                    "term-output",
+                                    String::from_utf8_lossy(&comp.stderr).to_string(),
+                                );
+                                let _ = app.emit("term-exit", comp.status.code().unwrap_or(-1));
+                                return;
+                            }
+                            Err(e) => {
+                                let _ = app.emit("term-output", format!("[Error] {}\n", e));
+                                let _ = app.emit("term-exit", -1);
+                                return;
+                            }
+                            _ => {
+                                let mut run_cmd = hidden_command(&out_exe);
+                                if let Some(dir) = bin_dir {
+                                    prepend_bin_to_path(&mut run_cmd, &dir);
+                                }
+                                Ok(run_cmd)
+                            }
+                        }
                     }
-                    Err(e) => {
-                        let _ = app.emit("term-output", format!("[Error] {}\n", e));
-                        let _ = app.emit("term-exit", -1);
-                        return;
-                    }
-                    _ => hidden_command(&out_exe),
                 }
             }
-            "go" => {
-                let mut c = hidden_command("go");
-                c.args(["run", &path]);
-                c
-            }
-            "zig" => {
-                let mut c = hidden_command("zig");
-                c.args(["run", &path]);
-                c
-            }
-            "nim" => {
-                let mut c = hidden_command("nim");
-                c.args(["c", "-r", "--verbosity:0", &path]);
-                c
-            }
+            "go" => resolved_hidden_command(&["go"], "Go", "Install Go from go.dev").map(
+                |(mut c, _)| {
+                    c.args(["run", &path]);
+                    c
+                },
+            ),
+            "zig" => resolved_hidden_command(&["zig"], "Zig", "Install Zig from ziglang.org").map(
+                |(mut c, _)| {
+                    c.args(["run", &path]);
+                    c
+                },
+            ),
+            "nim" => resolved_hidden_command(&["nim"], "Nim", "Install Nim from nim-lang.org").map(
+                |(mut c, _)| {
+                    c.args(["c", "-r", "--verbosity:0", &path]);
+                    c
+                },
+            ),
             "v" => {
-                let mut c = hidden_command("v");
+                resolved_hidden_command(&["v"], "V", "Install V from vlang.io").map(|(mut c, _)| {
+                    c.args(["run", &path]);
+                    c
+                })
+            }
+            "d" => resolved_hidden_command(&["rdmd"], "D (rdmd)", "Install DMD from dlang.org")
+                .map(|(mut c, _)| {
+                    c.arg(&path);
+                    c
+                }),
+            "cr" => resolved_hidden_command(
+                &["crystal"],
+                "Crystal",
+                "Install Crystal from crystal-lang.org",
+            )
+            .map(|(mut c, _)| {
                 c.args(["run", &path]);
                 c
-            }
-            "d" => {
-                let mut c = hidden_command("rdmd");
-                c.arg(&path);
-                c
-            }
-            "cr" => {
-                let mut c = hidden_command("crystal");
-                c.args(["run", &path]);
-                c
-            }
-            "java" => {
-                let mut c = hidden_command("java");
-                c.arg(&path);
-                c
-            }
+            }),
+            "java" => resolved_hidden_command(&["java"], "Java", "Install a JDK (e.g. Adoptium)")
+                .map(|(mut c, _)| {
+                    c.arg(&path);
+                    c
+                }),
             "kt" => {
                 match shell_command(&format!(
                     "kotlinc \"{}\" -include-runtime -d \"{}\"",
@@ -354,99 +675,110 @@ async fn run_file(app: tauri::AppHandle, path: String) -> Result<(), String> {
                         let _ = app.emit("term-exit", -1);
                         return;
                     }
-                    _ => {
-                        let mut c = hidden_command("java");
-                        c.args(["-jar", &out_jar_str]);
-                        c
-                    }
+                    _ => resolved_hidden_command(&["java"], "Java", "Install a JDK").map(
+                        |(mut c, _)| {
+                            c.args(["-jar", &out_jar_str]);
+                            c
+                        },
+                    ),
                 }
             }
             "scala" => {
-                let mut c = hidden_command("scala");
+                resolved_hidden_command(&["scala"], "Scala", "Install Scala").map(|(mut c, _)| {
+                    c.arg(&path);
+                    c
+                })
+            }
+            "groovy" => resolved_hidden_command(&["groovy"], "Groovy", "Install Apache Groovy")
+                .map(|(mut c, _)| {
+                    c.arg(&path);
+                    c
+                }),
+            "clj" => resolved_hidden_command(&["clojure"], "Clojure", "Install Clojure CLI").map(
+                |(mut c, _)| {
+                    c.arg(&path);
+                    c
+                },
+            ),
+            "cs" => Ok(shell_command(&format!("dotnet script \"{}\"", path))),
+            "fsx" => resolved_hidden_command(&["dotnet"], ".NET SDK", "Install .NET SDK").map(
+                |(mut c, _)| {
+                    c.args(["fsi", &path]);
+                    c
+                },
+            ),
+            "swift" => resolved_hidden_command(&["swift"], "Swift", "Install Swift toolchain").map(
+                |(mut c, _)| {
+                    c.arg(&path);
+                    c
+                },
+            ),
+            "lua" => resolved_hidden_command(&["lua"], "Lua", "Install Lua").map(|(mut c, _)| {
                 c.arg(&path);
                 c
-            }
-            "groovy" => {
-                let mut c = hidden_command("groovy");
+            }),
+            "pl" => resolved_hidden_command(&["perl"], "Perl", "Install Perl").map(|(mut c, _)| {
                 c.arg(&path);
                 c
-            }
-            "clj" => {
-                let mut c = hidden_command("clojure");
-                c.arg(&path);
-                c
-            }
-            "cs" => shell_command(&format!("dotnet script \"{}\"", path)),
-            "fsx" => {
-                let mut c = hidden_command("dotnet");
-                c.args(["fsi", &path]);
-                c
-            }
-            "swift" => {
-                let mut c = hidden_command("swift");
-                c.arg(&path);
-                c
-            }
-            "lua" => {
-                let mut c = hidden_command("lua");
-                c.arg(&path);
-                c
-            }
-            "pl" => {
-                let mut c = hidden_command("perl");
-                c.arg(&path);
-                c
-            }
-            "r" => {
-                let mut c = hidden_command("Rscript");
-                c.arg(&path);
-                c
-            }
+            }),
+            "r" => resolved_hidden_command(&["Rscript"], "R", "Install R from r-project.org").map(
+                |(mut c, _)| {
+                    c.arg(&path);
+                    c
+                },
+            ),
             "jl" => {
-                let mut c = hidden_command("julia");
-                c.arg(&path);
-                c
+                resolved_hidden_command(&["julia"], "Julia", "Install Julia from julialang.org")
+                    .map(|(mut c, _)| {
+                        c.arg(&path);
+                        c
+                    })
             }
-            "ex" | "exs" => {
-                let mut c = hidden_command("elixir");
-                c.arg(&path);
-                c
-            }
-            "hs" => {
-                let mut c = hidden_command("runghc");
-                c.arg(&path);
-                c
-            }
+            "ex" | "exs" => resolved_hidden_command(&["elixir"], "Elixir", "Install Elixir").map(
+                |(mut c, _)| {
+                    c.arg(&path);
+                    c
+                },
+            ),
+            "hs" => resolved_hidden_command(&["runghc"], "Haskell (GHC)", "Install GHC via ghcup")
+                .map(|(mut c, _)| {
+                    c.arg(&path);
+                    c
+                }),
             "ml" => {
-                let mut c = hidden_command("ocaml");
-                c.arg(&path);
-                c
+                resolved_hidden_command(&["ocaml"], "OCaml", "Install OCaml").map(|(mut c, _)| {
+                    c.arg(&path);
+                    c
+                })
             }
-            "rkt" => {
-                let mut c = hidden_command("racket");
-                c.arg(&path);
-                c
-            }
+            "rkt" => resolved_hidden_command(&["racket"], "Racket", "Install Racket").map(
+                |(mut c, _)| {
+                    c.arg(&path);
+                    c
+                },
+            ),
             "ps1" => {
                 let mut c = hidden_command("powershell");
                 c.args(["-ExecutionPolicy", "Bypass", "-File", &path]);
-                c
+                Ok(c)
             }
             "bat" | "cmd" => {
                 let mut c = hidden_command("cmd");
                 c.args(["/C", &path]);
-                c
+                Ok(c)
             }
             "sh" => {
                 let mut c = hidden_command("bash");
                 c.arg(&path);
-                c
+                Ok(c)
             }
-            _ => {
-                let _ = app.emit(
-                    "term-output",
-                    format!("[Error] Unsupported file type: .{}\n", ext),
-                );
+            _ => Err(format!("Unsupported file type: .{}", ext)),
+        };
+
+        let mut cmd = match cmd_result {
+            Ok(c) => c,
+            Err(msg) => {
+                let _ = app.emit("term-output", format!("[Error] {}\n", msg));
                 let _ = app.emit("term-exit", -1);
                 return;
             }
@@ -625,7 +957,7 @@ fn get_config_file(name: String) -> Result<String, String> {
     if !path.exists() {
         let default_content = match name.as_str() {
             "settings.json" => {
-                "{\n  \"fontSize\": 13,\n  \"tabSize\": 4,\n  \"wordWrap\": false\n}\n"
+                "{\n  \"fontSize\": 13,\n  \"tabSize\": 4,\n  \"wordWrap\": false,\n  \"compilers\": {}\n}\n"
             }
             "keybindings.json" => {
                 "{\n  \"save\": \"ctrl+s\",\n  \"openFolder\": \"ctrl+shift+o\",\n  \"openFile\": \"ctrl+o\",\n  \"toggleAI\": \"ctrl+l\",\n  \"closeTab\": \"ctrl+w\"\n}\n"
